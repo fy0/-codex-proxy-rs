@@ -1056,4 +1056,23 @@ mod tests {
         assert_eq!(header_value(&result.headers, "content-length"), Some("2"));
         assert!(header_value(&result.headers, "content-encoding").is_none());
     }
+
+    #[test]
+    fn manifest_declares_scheduler_v4_and_matches_official_sdk_contract() {
+        use gateway_plugin_sdk::{Capability, Manifest};
+
+        let manifest = Manifest::from_author_slice(include_bytes!("../plugin.json"))
+            .expect("plugin.json must validate against the pinned official SDK");
+        assert_eq!(manifest.version.to_string(), env!("CARGO_PKG_VERSION"));
+        assert_eq!(
+            manifest.engines.codex_proxy_rs.to_string(),
+            ">=3.51.0, <4.0.0"
+        );
+        assert_eq!(manifest.contributes[&Capability::Middleware].version, 6);
+        assert_eq!(manifest.contributes[&Capability::Scheduler].version, 4);
+        assert_eq!(manifest.contributes[&Capability::Management].version, 2);
+        assert_eq!(manifest.contributes[&Capability::Maintenance].version, 1);
+        PluginBuilder::from_json(include_bytes!("../plugin.json"))
+            .expect("PluginBuilder must accept plugin.json");
+    }
 }

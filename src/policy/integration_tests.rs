@@ -128,13 +128,38 @@ impl Host {
     }
 
     async fn schedule(&mut self, request_id: &str, model: &str, candidates: &[&str]) -> Value {
+        let candidates = candidates
+            .iter()
+            .map(|id| {
+                json!({
+                    "account_id": id,
+                    "session_bound": false,
+                    "role": "ordinary",
+                    "available": true,
+                    "weight": 100,
+                    "in_flight": 0,
+                    "maximum_concurrency": 8,
+                })
+            })
+            .collect();
+        self.schedule_candidates(request_id, model, candidates)
+            .await
+    }
+
+    async fn schedule_candidates(
+        &mut self,
+        request_id: &str,
+        model: &str,
+        candidates: Vec<Value>,
+    ) -> Value {
         let id = self.next_id;
         self.next_id += 2;
         let params = json!({
-            "request_id": request_id, "attempt_index": 1, "provider":"openai", "model": model,
-            "candidates": candidates.iter().map(|id| json!({
-                "account_id":id,"available":true,"weight":100,"in_flight":0,"maximum_concurrency":8,
-            })).collect::<Vec<_>>(),
+            "request_id": request_id,
+            "attempt_index": 1,
+            "provider": "openai",
+            "model": model,
+            "candidates": candidates,
         });
         self.send(Frame::control(Message::Call {
             id,
@@ -329,6 +354,84 @@ fn declaring_an_explicitly_disabled_image_tool_does_not_require_image_accounts()
             br#"{"model":"gpt-image-2","tool_choice":"none"}"#
         ),
         Some("gpt-image-2".into())
+    );
+}
+
+#[tokio::test]
+async fn scheduler_v4_accepts_session_bound_and_all_candidate_roles_while_preserving_isolation() {
+    let mut host = Host::start(configuration()).await;
+    host.quota("a", 100.0);
+    host.quota("b", 20.0);
+    host.quota("c", 40.0);
+    let candidate = |id: &str, session_bound: bool, role: &str, available: bool| {
+        json!({
+            "account_id": id,
+            "session_bound": session_bound,
+            "role": role,
+            "available": available,
+            "weight": 100,
+            "in_flight": 0,
+            "maximum_concurrency": 8,
+        })
+    };
+    assert_eq!(
+        host.schedule_candidates(
+            "v4-follow-only-filtered",
+            "gpt-6.1-sol",
+            vec![
+                candidate("a", true, "follow_only", false),
+                candidate("b", false, "preferred", true),
+                candidate("c", false, "ordinary", true),
+            ],
+        )
+        .await,
+        json!({"decision":"delegate_filtered","exclude_account_ids":["a"]})
+    );
+    assert_eq!(
+        host.registry
+            .denials
+            .remove("v4-follow-only-filtered")
+            .unwrap()
+            .code(),
+        "cpr_quota_guard_filtered_policy_denied"
+    );
+    assert_eq!(
+        host.schedule_candidates(
+            "v4-pinned-exhausted",
+            "gpt-6.1-sol",
+            vec![candidate("a", true, "pinned", true)],
+        )
+        .await,
+        json!({"decision":"reject"})
+    );
+    assert_eq!(
+        host.registry
+            .denials
+            .remove("v4-pinned-exhausted")
+            .unwrap()
+            .code(),
+        "cpr_quota_guard_exhausted"
+    );
+    assert_eq!(
+        host.schedule_candidates(
+            "v4-pinned-available",
+            "gpt-6.1-sol",
+            vec![candidate("b", true, "pinned", true)],
+        )
+        .await,
+        json!({"decision":"delegate"})
+    );
+    assert_eq!(
+        host.schedule_candidates(
+            "v4-relaxed-bound",
+            "gpt-6.1-sol",
+            vec![
+                candidate("b", true, "ordinary", true),
+                candidate("c", false, "ordinary", true),
+            ],
+        )
+        .await,
+        json!({"decision":"delegate"})
     );
 }
 

@@ -1,6 +1,12 @@
-# CPR Image Bridge v0.8.1 (official SDK)
+# CPR Image Bridge v0.8.2 (official SDK)
 
-面向官方 [zyycn/codex-proxy-rs](https://github.com/zyycn/codex-proxy-rs) 的独立 Rust 插件。SDK、宿主合同测试和打包工具固定提交 `96e8443ede051abdd8f0bac69462a7cfe2945633`；协议要求 RPC v7、middleware v6、scheduler v3、management v2，Rust 1.99.1。
+面向官方 [zyycn/codex-proxy-rs](https://github.com/zyycn/codex-proxy-rs) 的独立 Rust 插件。SDK、宿主合同测试和打包工具固定官方 `v3.63.0` 提交 `c394aa48e9cee5b2246928eeb7748fe2a14486cb`；协议要求 RPC v7、middleware v6、scheduler v4、management v2、maintenance v1，支持宿主 `>=3.51.0, <4.0.0`，Rust 1.99.1。
+
+## v0.8.2 兼容性升级：Scheduler v4
+
+- 升级 `gateway-plugin-sdk` 至官方 `v3.63.0`（`c394aa48e9cee5b2246928eeb7748fe2a14486cb`），声明 `scheduler` v4 并接受宿主新增的候选字段 `session_bound` 与 `role`（`ordinary` / `preferred` / `follow_only` / `pinned`）。
+- 宿主范围收紧为 `>=3.51.0, <4.0.0`（官方自 v3.51.0 起移除 scheduler v3、启用 scheduler v4）。
+- 完整保留 `v0.8.1` 的账号额度隔离、诊断拒绝码、`configurationSchema`、三张管理页面及私有状态 Schema（`image-workbench` v2 / `image-jobs` v1），支持在现有实例上直接上传新包切换版本。
 
 ## 本版：本地日记账、手工校准与独立 Images 调试
 
