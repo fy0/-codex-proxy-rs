@@ -1,0 +1,12 @@
+{
+  "version": "0.9.0",
+  "pluginSourceCommit": "e8ba4fc50c4b3bc8b199b7c3280fd68f06cf63a2",
+  "officialHostCommit": "c394aa48e9cee5b2246928eeb7748fe2a14486cb",
+  "officialHostVersion": "3.63.0",
+  "workflowRunId": "48456964877",
+  "sha256": {
+    "community.codex-image-bridge-0.9.0-aarch64-apple-darwin.tar.gz": "eff9effea4b4375d56818b259a578a3e2f57c10aba4c9f0fb29019b22797160a",
+    "community.codex-image-bridge-0.9.0-aarch64-unknown-linux-gnu.tar.gz": "b3e18a9a58c7c74a733902874c45484c0c6ad46b4ddd41ad02985686fd1ce27e",
+    "community.codex-image-bridge-0.9.0-x86_64-unknown-linux-gnu.tar.gz": "bccff991aebe7fc13d53290bd0d015f55ab26b7b07eded0fdd01cda4ab9507f9"
+  }
+}
