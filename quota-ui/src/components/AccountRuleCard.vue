@@ -2,9 +2,11 @@
 import type { AccountInfo, AccountOverview, AccountRule } from '../api/modules/quota'
 import { CircleAlert, Info, Trash2 } from '@lucide/vue'
 import { computed } from 'vue'
-import { accountName, formatDate, highestUsageWindow, isProtected } from '../presenter'
+import { accountName, authKindLabel, formatDate, hasOutboundOverride, highestUsageWindow, isProtected } from '../presenter'
 import DailyQuotaWindow from './DailyQuotaWindow.vue'
+import OutboundHeaderControl from './OutboundHeaderControl.vue'
 import QuotaWindow from './QuotaWindow.vue'
+import TotalQuotaWindow from './TotalQuotaWindow.vue'
 
 const props = defineProps<{
   info: AccountInfo
@@ -16,17 +18,25 @@ const props = defineProps<{
   timezone?: string
   calibrationDisabled?: boolean
 }>()
-const emit = defineEmits<{ remove: [], calibrate: [amountUsd: string | null] }>()
+const emit = defineEmits<{
+  remove: []
+  calibrate: [amountUsd: string | null]
+  calibrateTotal: [amountUsd: string | null]
+}>()
 const rule = defineModel<AccountRule>({ required: true })
 const name = computed(() => accountName(props.info))
+const authBadge = computed(() => authKindLabel(props.state?.authenticationKind ?? props.info.authenticationKind))
 const changed = computed(() => JSON.stringify(rule.value) !== JSON.stringify(props.savedRule))
 const status = computed(() => {
   if (props.awaitingRefresh)
     return { label: '已保存，待刷新', tone: 'info' }
   if (!props.savedRule)
     return { label: '待保存', tone: 'info' }
-  if (!isProtected(props.savedRule))
-    return { label: '保护已关闭', tone: 'neutral' }
+  if (!isProtected(props.savedRule)) {
+    return hasOutboundOverride(props.savedRule)
+      ? { label: '仅改写请求头', tone: 'info' }
+      : { label: '保护已关闭', tone: 'neutral' }
+  }
   if (!props.state)
     return { label: '等待观测', tone: 'info' }
   if (props.state.assessment.excluded)
@@ -44,6 +54,10 @@ function updateLimit(field: 'fiveHourLimitPercent' | 'weeklyLimitPercent', value
 function updateDailyLimit(value: string | null) {
   rule.value = { ...rule.value, dailyLimitUsd: value }
 }
+
+function updateTotalLimit(value: string | null) {
+  rule.value = { ...rule.value, totalLimitUsd: value }
+}
 </script>
 
 <template>
@@ -54,6 +68,7 @@ function updateDailyLimit(value: string | null) {
         <div class="qg-account-title">
           <h3>{{ name }}</h3>
           <span class="qg-badge" :class="`qg-badge-${status.tone}`"><span class="qg-state-dot" />{{ status.label }}</span>
+          <span v-if="authBadge" class="qg-badge qg-badge-neutral">{{ authBadge }}</span>
           <span v-if="changed && savedRule && !awaitingRefresh" class="qg-badge qg-badge-info">未保存</span>
           <span v-if="info.enabled === false" class="qg-badge qg-badge-neutral">宿主已停用</span>
         </div>
@@ -91,11 +106,27 @@ function updateDailyLimit(value: string | null) {
         :saved-calibration="savedRule?.dailyCalibration"
         :timezone="timezone"
         :calibration-disabled="calibrationDisabled"
-        @calibrate="emit('calibrate', $event)"
         :disabled="disabled"
+        @calibrate="emit('calibrate', $event)"
         @update:model-value="updateDailyLimit"
       />
+      <TotalQuotaWindow
+        :model-value="rule.totalLimitUsd"
+        :account-name="name"
+        :usage="state?.totalUsage"
+        :saved-limit="savedRule?.totalLimitUsd"
+        :saved-calibration="savedRule?.totalCalibration"
+        :calibration-disabled="calibrationDisabled"
+        :disabled="disabled"
+        @calibrate="emit('calibrateTotal', $event)"
+        @update:model-value="updateTotalLimit"
+      />
     </div>
+    <OutboundHeaderControl
+      v-model="rule"
+      :account-name="name"
+      :disabled="disabled"
+    />
     <div v-if="reasons.length && !awaitingRefresh" class="qg-account-reasons" :class="{ 'qg-account-reasons-info': !state?.assessment.excluded }">
       <CircleAlert v-if="state?.assessment.excluded" aria-hidden="true" />
       <Info v-else aria-hidden="true" />

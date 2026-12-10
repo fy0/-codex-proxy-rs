@@ -9,6 +9,11 @@ fn rule() -> AccountRule {
         weekly_limit_percent: Some(95.0),
         daily_limit_usd: None,
         daily_calibration: None,
+        total_limit_usd: None,
+        total_calibration: None,
+        user_agent_mode: None,
+        custom_user_agent: None,
+        strip_codex_headers: None,
     }
 }
 

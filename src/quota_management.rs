@@ -99,7 +99,7 @@ pub(crate) fn registration() -> ManagementRegistration {
         pages: vec![ManagementPage {
             id: "quota-guard-dashboard".into(),
             title: "账号额度保护".into(),
-            description: Some("账号 5 小时、每周与每日 USD 费用保护".into()),
+            description: Some("账号 5 小时、每周、每日、累计总限额及出站 UA 控制".into()),
             entry: "web/quota/index.html".into(),
             icon: None,
         }],
@@ -205,9 +205,12 @@ struct AccountView {
     name: Option<String>,
     email: Option<String>,
     enabled: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    authentication_kind: Option<String>,
     assessment: Assessment,
     quota: Option<QuotaView>,
     daily_usage: quota_guard::DailyUsage,
+    total_usage: quota_guard::TotalUsage,
 }
 
 #[derive(Serialize)]
@@ -287,27 +290,67 @@ async fn overview(
             _ => return Err(unavailable()),
         }
     }
+    let mut auth_kinds = HashMap::new();
+    let mut auth_cursor = None;
+    for _ in 0..32 {
+        if auth_kinds.len() >= wanted.len() {
+            break;
+        }
+        let query = AuthListRequest {
+            provider_id: Some("openai".into()),
+            cursor: auth_cursor.clone(),
+            limit: 100,
+        };
+        let Ok(payload) = serde_json::to_vec(&query) else {
+            break;
+        };
+        let Ok(reply) = call.host.call(AUTH_LIST, json!({}), payload).await else {
+            break;
+        };
+        if reply.result != json!({}) {
+            break;
+        }
+        let Ok(page) = serde_json::from_slice::<AuthListResult>(&reply.payload) else {
+            break;
+        };
+        for account in page.accounts {
+            if wanted.contains(account.account_id.as_str()) {
+                auth_kinds.insert(account.account_id, account.authentication_kind);
+            }
+        }
+        match page.next_cursor {
+            Some(next) if Some(&next) != auth_cursor.as_ref() => auth_cursor = Some(next),
+            _ => break,
+        }
+    }
     let facts = Arc::new(facts);
+    let auth_kinds = Arc::new(auth_kinds);
     let host = call.host.clone();
     let max_age = quota_config.max_observation_age_seconds;
     let timezone = quota_config.daily_timezone;
     let accounts = stream::iter(quota_config.accounts.clone())
         .map(move |rule| {
             let facts = Arc::clone(&facts);
+            let auth_kinds = Arc::clone(&auth_kinds);
             let host = host.clone();
             async move {
                 let (mut assessment, quota) = read_assessment(&host, &rule, max_age).await?;
-                let daily_usage = quota_guard::daily_usage(&rule, now_ms()?, max_age, timezone);
+                let now = now_ms()?;
+                let daily_usage = quota_guard::daily_usage(&rule, now, max_age, timezone);
+                let total_usage = quota_guard::total_usage(&rule, now, max_age);
                 quota_guard::add_daily(&mut assessment, &daily_usage);
+                quota_guard::add_total(&mut assessment, &total_usage);
                 let fact = facts.get(&rule.account_id);
                 Ok::<_, PluginFault>(AccountView {
                     account_id: rule.account_id.clone(),
                     name: fact.map(|value| value.name.clone()),
                     email: fact.and_then(|value| value.email.clone()),
                     enabled: fact.map(|value| value.enabled),
+                    authentication_kind: auth_kinds.get(&rule.account_id).cloned(),
                     assessment,
                     quota: quota.and_then(|value| quota_view(&rule.account_id, value)),
                     daily_usage,
+                    total_usage,
                 })
             }
         })
@@ -372,11 +415,20 @@ async fn accounts(call: &TypedCall<ManagementRequest>) -> Result<Value, Manageme
         return Err(unavailable());
     }
     let page: AuthListResult = serde_json::from_slice(&reply.payload).map_err(|_| unavailable())?;
-    let items: Vec<_> = page.accounts.into_iter()
-        .filter(|account| account.authentication_kind == "oauth")
-        .map(|account| json!({
-        "accountId":account.account_id,"name":account.name,"email":account.email,"enabled":account.enabled,
-    })).collect();
+    // 列出全部 OpenAI 账号（含 OAuth 与 API Key），便于配置总限额及出站 User-Agent 规则。
+    let items: Vec<_> = page
+        .accounts
+        .into_iter()
+        .map(|account| {
+            json!({
+                "accountId": account.account_id,
+                "name": account.name,
+                "email": account.email,
+                "enabled": account.enabled,
+                "authenticationKind": account.authentication_kind,
+            })
+        })
+        .collect();
     Ok(json!({"items":items,"nextCursor":page.next_cursor}))
 }
 
@@ -431,19 +483,29 @@ fn merge_configuration(original: &Value, quota: &QuotaGuardConfig) -> Result<Val
     let previous = Config::from_configuration(original)?.quota_guard;
     let mut next = quota.clone();
     for rule in &mut next.accounts {
+        let existing = previous
+            .accounts
+            .iter()
+            .find(|old| old.account_id == rule.account_id);
         // 普通设置保存不能伪造校准时间，也不因旧 UI 省略字段而丢失已保存基准。
-        // 更改时区明确使旧校准失效；以后切回旧时区也不会将它复活。
+        // 更改时区明确使旧日校准失效；以后切回旧时区也不会将它复活。
         rule.daily_calibration = if previous.daily_timezone == next.daily_timezone {
-            previous
-                .accounts
-                .iter()
-                .find(|old| old.account_id == rule.account_id)
-                .and_then(|old| old.daily_calibration.clone())
+            existing.and_then(|old| old.daily_calibration.clone())
         } else {
             None
         };
+        // 总费用校准与时区无关，普通保存和修改日时区均原样保留。
+        rule.total_calibration = existing.and_then(|old| old.total_calibration.clone());
     }
     write_quota_configuration(original, &next)
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum CalibrationScope {
+    #[default]
+    Daily,
+    Total,
 }
 
 #[derive(Deserialize)]
@@ -452,12 +514,15 @@ struct SaveCalibration {
     expected_revision: u64,
     account_id: String,
     amount_usd: Value,
+    #[serde(default)]
+    scope: CalibrationScope,
 }
 
 fn calibrated_configuration(
     original: &Value,
     account_id: &str,
     amount: &Value,
+    scope: CalibrationScope,
     now_ms: i64,
 ) -> Result<Value, String> {
     let mut quota = Config::from_configuration(original)?.quota_guard;
@@ -466,15 +531,26 @@ fn calibrated_configuration(
         .iter_mut()
         .find(|rule| rule.account_id == account_id)
         .ok_or("账号尚未保存到额度保护配置，请先保存设置")?;
-    rule.daily_calibration = match amount {
-        Value::Null => None,
-        Value::String(value) => Some(quota_guard::DailyCalibration::new(
-            value,
-            now_ms,
-            quota.daily_timezone,
-        )?),
-        _ => return Err("校准金额必须为非负十进制字符串，或使用 null 清除".into()),
-    };
+    match scope {
+        CalibrationScope::Daily => {
+            rule.daily_calibration = match amount {
+                Value::Null => None,
+                Value::String(value) => Some(quota_guard::DailyCalibration::new(
+                    value,
+                    now_ms,
+                    quota.daily_timezone,
+                )?),
+                _ => return Err("校准金额必须为非负十进制字符串，或使用 null 清除".into()),
+            };
+        }
+        CalibrationScope::Total => {
+            rule.total_calibration = match amount {
+                Value::Null => None,
+                Value::String(value) => Some(quota_guard::TotalCalibration::new(value, now_ms)?),
+                _ => return Err("总费用校准金额必须为非负十进制字符串，或使用 null 清除".into()),
+            };
+        }
+    }
     write_quota_configuration(original, &quota)
 }
 
@@ -504,9 +580,14 @@ async fn save_calibration(
 ) -> Result<Value, ManagementError> {
     let input: SaveCalibration =
         serde_json::from_slice(&call.payload).map_err(|_| invalid("费用校准请求格式不合法"))?;
-    let next_config =
-        calibrated_configuration(original, &input.account_id, &input.amount_usd, now_ms()?)
-            .map_err(invalid)?;
+    let next_config = calibrated_configuration(
+        original,
+        &input.account_id,
+        &input.amount_usd,
+        input.scope,
+        now_ms()?,
+    )
+    .map_err(invalid)?;
     persist_configuration(
         call,
         original,
@@ -641,7 +722,14 @@ mod tests {
             "quotaGuard":[{"accountId":"a","dailyLimitUsd":"150"}, {"accountId":"b","dailyLimitUsd":"80"}]
         });
         let at = 5 * 86_400_000 + 123_456;
-        let calibrated = calibrated_configuration(&original, "a", &json!("134.1300"), at).unwrap();
+        let calibrated = calibrated_configuration(
+            &original,
+            "a",
+            &json!("134.1300"),
+            CalibrationScope::Daily,
+            at,
+        )
+        .unwrap();
         let stamp = &calibrated["quotaGuard"][0]["dailyCalibration"];
         assert_eq!(stamp["amountUsd"], "134.13");
         assert_eq!(stamp["atMs"], at);
@@ -659,23 +747,52 @@ mod tests {
         }
         assert_eq!(calibrated["quotaGuard"][1]["dailyLimitUsd"], "80");
         assert!(calibrated["quotaGuard"][1]["dailyCalibration"].is_null());
-        let cleared = calibrated_configuration(&calibrated, "a", &Value::Null, at).unwrap();
+        let cleared =
+            calibrated_configuration(&calibrated, "a", &Value::Null, CalibrationScope::Daily, at)
+                .unwrap();
         assert!(cleared["quotaGuard"][0]["dailyCalibration"].is_null());
         for invalid in [json!(1), json!("-1"), json!("NaN")] {
-            assert!(calibrated_configuration(&original, "a", &invalid, at).is_err());
+            assert!(
+                calibrated_configuration(&original, "a", &invalid, CalibrationScope::Daily, at)
+                    .is_err()
+            );
         }
-        assert!(calibrated_configuration(&original, "missing", &json!("1"), at).is_err());
+        assert!(
+            calibrated_configuration(
+                &original,
+                "missing",
+                &json!("1"),
+                CalibrationScope::Daily,
+                at
+            )
+            .is_err()
+        );
     }
 
     #[test]
     fn normal_saves_preserve_authoritative_calibration_and_timezone_changes_clear_it() {
         let original = json!({
-            "quotaGuard":[{"accountId":"a","dailyLimitUsd":"150"}],
+            "quotaGuard":[{"accountId":"a","dailyLimitUsd":"150","totalLimitUsd":"500"}],
             "dailyTimezone":"UTC"
         });
-        let saved = calibrated_configuration(&original, "a", &json!("20"), 123_456).unwrap();
+        let saved = calibrated_configuration(
+            &original,
+            "a",
+            &json!("20"),
+            CalibrationScope::Daily,
+            123_456,
+        )
+        .unwrap();
+        let saved = calibrated_configuration(
+            &saved,
+            "a",
+            &json!("88.50"),
+            CalibrationScope::Total,
+            123_456,
+        )
+        .unwrap();
         let mut candidate = QuotaGuardConfig::from_value(json!({
-            "accounts":[{"accountId":"a","dailyLimitUsd":"170"}],
+            "accounts":[{"accountId":"a","dailyLimitUsd":"170","totalLimitUsd":"600"}],
             "dailyTimezone":"UTC"
         }))
         .unwrap();
@@ -684,21 +801,46 @@ mod tests {
             merged["quotaGuard"][0]["dailyCalibration"],
             saved["quotaGuard"][0]["dailyCalibration"]
         );
+        assert_eq!(
+            merged["quotaGuard"][0]["totalCalibration"],
+            saved["quotaGuard"][0]["totalCalibration"]
+        );
         // A normal settings request cannot manufacture another cutover timestamp.
         candidate.accounts[0].daily_calibration =
             Some(quota_guard::DailyCalibration::new("900", 234_567, chrono_tz::UTC).unwrap());
+        candidate.accounts[0].total_calibration =
+            Some(quota_guard::TotalCalibration::new("999", 234_567).unwrap());
+        let preserved = merge_configuration(&saved, &candidate).unwrap();
         assert_eq!(
-            merge_configuration(&saved, &candidate).unwrap()["quotaGuard"][0]["dailyCalibration"],
+            preserved["quotaGuard"][0]["dailyCalibration"],
             saved["quotaGuard"][0]["dailyCalibration"]
+        );
+        assert_eq!(
+            preserved["quotaGuard"][0]["totalCalibration"],
+            saved["quotaGuard"][0]["totalCalibration"]
         );
         candidate.daily_timezone = chrono_tz::Asia::Shanghai;
         let changed = merge_configuration(&saved, &candidate).unwrap();
         assert!(changed["quotaGuard"][0]["dailyCalibration"].is_null());
+        // Total calibration does not depend on dailyTimezone and stays intact.
+        assert_eq!(
+            changed["quotaGuard"][0]["totalCalibration"],
+            saved["quotaGuard"][0]["totalCalibration"]
+        );
         candidate.daily_timezone = chrono_tz::UTC;
         assert!(
             merge_configuration(&changed, &candidate).unwrap()["quotaGuard"][0]["dailyCalibration"]
                 .is_null()
         );
+        let cleared_total = calibrated_configuration(
+            &changed,
+            "a",
+            &Value::Null,
+            CalibrationScope::Total,
+            200_000,
+        )
+        .unwrap();
+        assert!(cleared_total["quotaGuard"][0]["totalCalibration"].is_null());
     }
 
     #[test]

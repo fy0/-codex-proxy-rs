@@ -1,5 +1,7 @@
 import { request } from '../request'
 
+export type UserAgentMode = 'default' | 'passthrough' | 'custom' | 'remove'
+
 export interface DailyCalibration {
   amountUsd: string
   atMs: number
@@ -9,12 +11,22 @@ export interface DailyCalibration {
   timezone: string
 }
 
+export interface TotalCalibration {
+  amountUsd: string
+  atMs: number
+}
+
 export interface AccountRule {
   accountId: string
   fiveHourLimitPercent: number | null
   weeklyLimitPercent: number | null
   dailyLimitUsd: string | null
   dailyCalibration?: DailyCalibration | null
+  totalLimitUsd: string | null
+  totalCalibration?: TotalCalibration | null
+  userAgentMode?: UserAgentMode | null
+  customUserAgent?: string | null
+  stripCodexHeaders?: boolean | null
 }
 
 export interface Configuration {
@@ -28,6 +40,7 @@ export interface AccountInfo {
   name: string | null
   email: string | null
   enabled: boolean | null
+  authenticationKind?: string | null
 }
 
 export interface Reason {
@@ -69,10 +82,28 @@ export interface DailyUsage {
   currency: 'USD'
 }
 
+export interface TotalUsage {
+  limitUsd: string | null
+  usedUsd: string | null
+  remainingUsd: string | null
+  status: 'disabled' | 'ready' | 'reached' | 'unknown' | 'stale'
+  complete?: boolean
+  incompleteReasons?: string[]
+  knownCostCount: number
+  unknownCostCount: number
+  ledgerUsedUsd?: string | null
+  postCalibrationUsedUsd?: string | null
+  calibration?: TotalCalibration | null
+  observedAtMs: number | null
+  coverageStartMs?: number | null
+  currency: 'USD'
+}
+
 export interface AccountOverview extends AccountInfo {
   assessment: { accountId: string, excluded: boolean, reasons: Reason[] }
   quota: { observedAtMs: number | null, windows: QuotaWindow[] } | null
   dailyUsage?: DailyUsage
+  totalUsage?: TotalUsage
 }
 
 export interface Overview {
@@ -111,11 +142,25 @@ export function saveConfiguration(expectedRevision: number, configuration: Confi
   })
 }
 
-export function saveCalibration(expectedRevision: number, accountId: string, amountUsd: string | null) {
+export function saveCalibration(
+  expectedRevision: number,
+  accountId: string,
+  amountUsd: string | null,
+  scope?: 'daily' | 'total',
+) {
   return request<{ saved: true, reloadRequired: true }>({
     method: 'POST',
     path: 'quota/calibration',
     contentType: 'application/json',
-    body: JSON.stringify({ expectedRevision, accountId, amountUsd }),
+    body: JSON.stringify(
+      scope === 'total'
+        ? {
+            expectedRevision,
+            accountId,
+            amountUsd,
+            scope: 'total',
+          }
+        : { expectedRevision, accountId, amountUsd },
+    ),
   })
 }

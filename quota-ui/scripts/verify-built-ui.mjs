@@ -267,7 +267,7 @@ async function openPage(theme, width, options = {}) {
     + `if(input.path==="quota/overview"){`
     + `if(window.__quotaOptions.failOverview){status=502;result={message:"读取额度状态失败，请重试"}}`
     + `else {result=structuredClone(window.__quotaFixture);if(window.__quotaOptions.empty){result.configuration.accounts=[];result.accounts=[]}}}`
-    + `else if(input.path==="quota/accounts"){result={items:[...window.__quotaFixture.accounts,{accountId:"qa-added",name:"新建测试账号",email:"added@example.invalid",enabled:true}],nextCursor:null}}`
+    + `else if(input.path==="quota/accounts"){result={items:[...window.__quotaFixture.accounts,{accountId:"qa-added",name:"新建测试账号",email:"added@example.invalid",enabled:true,authenticationKind:"oauth"},{accountId:"qa-apikey",name:"API Key 赠金号",email:null,enabled:true,authenticationKind:"api_key"}],nextCursor:null}}`
     + `else if(input.path==="quota/configuration"){if(window.__quotaOptions.conflict){status=409;result={message:"配置已发生变化，请刷新后重试"}}`
     + `else{window.__quotaSaved=JSON.parse(input.body);result={saved:true,reloadRequired:true}}}`
     + `else if(input.path==="quota/calibration"){if(window.__quotaOptions.calibrationConflict){status=409;result={message:"配置已发生变化，请刷新后重试"}}else{window.__quotaCalibrated=JSON.parse(input.body);result={saved:true,reloadRequired:true}}}`
@@ -617,6 +617,59 @@ try {
     await emptyPage.frame.getByText(/还没有配置保护账号/).waitFor()
     results.push({ scenario: 'empty-state', passed: true })
     await emptyPage.page.close()
+
+    const totalAndOutboundPage = await openPage('light', 1360)
+    await totalAndOutboundPage.frame.getByRole('button', { name: '添加账号', exact: true }).click()
+    await totalAndOutboundPage.frame.getByRole('button', { name: '添加 API Key 赠金号', exact: true }).click()
+    await totalAndOutboundPage.frame.getByRole('button', { name: '关闭账号选择', exact: true }).click()
+    assert.equal(await totalAndOutboundPage.frame.getByRole('switch', { name: 'API Key 赠金号 5 小时保护', exact: true }).getAttribute('aria-checked'), 'false', 'API Key accounts default OAuth 5h limit to off')
+    assert.equal(await totalAndOutboundPage.frame.getByRole('switch', { name: 'API Key 赠金号 每周保护', exact: true }).getAttribute('aria-checked'), 'false', 'API Key accounts default OAuth weekly limit to off')
+    await totalAndOutboundPage.frame.getByRole('switch', { name: 'API Key 赠金号 总费用保护', exact: true }).click()
+    const totalInput = totalAndOutboundPage.frame.getByRole('textbox', { name: 'API Key 赠金号 总费用上限 USD', exact: true })
+    await totalInput.fill('-5')
+    assert.equal(await totalInput.getAttribute('aria-invalid'), 'true')
+    assert.equal(await totalAndOutboundPage.frame.getByRole('button', { name: '保存配置', exact: true }).isDisabled(), true)
+    await totalInput.fill('100.50')
+    const uaSelect = totalAndOutboundPage.frame.getByRole('combobox', { name: 'API Key 赠金号 出站 User-Agent 模式', exact: true })
+    await uaSelect.selectOption('custom')
+    assert.equal(await totalAndOutboundPage.frame.getByRole('button', { name: '保存配置', exact: true }).isDisabled(), true, 'Custom UA mode requires a valid ASCII string')
+    const uaInput = totalAndOutboundPage.frame.getByRole('textbox', { name: 'API Key 赠金号 自定义 User-Agent', exact: true })
+    await uaInput.fill('OpenAI/JS 4.104.0')
+    await totalAndOutboundPage.frame.getByRole('switch', { name: 'API Key 赠金号 移除 Codex 特征请求头', exact: true }).click()
+    await totalAndOutboundPage.frame.getByRole('button', { name: '保存配置', exact: true }).click()
+    await totalAndOutboundPage.frame.getByText(/配置已保存/).first().waitFor()
+    const savedApiKey = await totalAndOutboundPage.frame.locator('main').evaluate(() => window.__quotaSaved.configuration.accounts.find(account => account.accountId === 'qa-apikey'))
+    assert.equal(savedApiKey.fiveHourLimitPercent, null)
+    assert.equal(savedApiKey.weeklyLimitPercent, null)
+    assert.equal(savedApiKey.totalLimitUsd, '100.50')
+    assert.equal(savedApiKey.userAgentMode, 'custom')
+    assert.equal(savedApiKey.customUserAgent, 'OpenAI/JS 4.104.0')
+    assert.equal(savedApiKey.stripCodexHeaders, true)
+    results.push({ scenario: 'total-limit-and-outbound-ua-save', passed: true })
+    await totalAndOutboundPage.page.close()
+
+    const totalCalPage = await openPage('light', 1360)
+    await totalCalPage.frame.locator('main').evaluate(() => {
+      window.__quotaFixture.configuration.accounts[0].totalLimitUsd = '50'
+      window.__quotaFixture.accounts[0].totalUsage = {
+        limitUsd: '50', usedUsd: '12.5', remainingUsd: '37.5', status: 'ready', complete: true,
+        incompleteReasons: [], knownCostCount: 10, unknownCostCount: 0, ledgerUsedUsd: '12.5',
+        observedAtMs: window.__quotaFixture.evaluatedAtMs, currency: 'USD',
+      }
+    })
+    await totalCalPage.frame.getByRole('button', { name: '刷新状态', exact: true }).click()
+    const totalRegion = totalCalPage.frame.getByRole('region', { name: 'Studio · 主力账号 总费用限额', exact: true })
+    await totalRegion.getByText('$12.50', { exact: true }).waitFor()
+    await totalRegion.locator('summary').click()
+    await totalRegion.getByRole('textbox', { name: 'Studio · 主力账号 校准总已用 USD', exact: true }).fill('20.25')
+    await totalRegion.getByRole('button', { name: '设为当前总已用', exact: true }).click()
+    await totalCalPage.frame.getByText(/配置已保存/).first().waitFor()
+    assert.deepEqual(
+      await totalCalPage.frame.locator('main').evaluate(() => window.__quotaCalibrated),
+      { expectedRevision: 7, accountId: 'qa-studio', amountUsd: '20.25', scope: 'total' },
+    )
+    results.push({ scenario: 'total-calibration-scope', passed: true })
+    await totalCalPage.page.close()
 
     const errorPage = await openPage('light', 420, { failOverview: true })
     await errorPage.frame.getByRole('button', { name: '重试', exact: true }).waitFor()

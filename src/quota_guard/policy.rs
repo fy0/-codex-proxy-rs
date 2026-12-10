@@ -48,6 +48,9 @@ pub enum ReasonCode {
     DailyLimitReached,
     DailyUsageUnknown,
     DailyObservationStale,
+    TotalLimitReached,
+    TotalUsageUnknown,
+    TotalObservationStale,
 }
 
 impl Reason {
@@ -85,7 +88,9 @@ impl Assessment {
             excluded: reasons.iter().any(|reason| {
                 matches!(
                     reason.code,
-                    ReasonCode::LimitReached | ReasonCode::DailyLimitReached
+                    ReasonCode::LimitReached
+                        | ReasonCode::DailyLimitReached
+                        | ReasonCode::TotalLimitReached
                 )
             }),
             reasons,
@@ -227,6 +232,28 @@ pub fn add_daily(assessment: &mut Assessment, usage: &super::daily::DailyUsage) 
         reset_at_ms: usage.reset_at_ms,
         ..Reason::new(code, message)
     });
+}
+
+/// 累计总费用与百分比窗口、日费用独立判断，信息提示不会改变排除状态。
+pub fn add_total(assessment: &mut Assessment, usage: &super::total::TotalUsage) {
+    use super::total::TotalStatus;
+    let (code, message) = match usage.status {
+        TotalStatus::Disabled | TotalStatus::Ready => return,
+        TotalStatus::Reached => (
+            ReasonCode::TotalLimitReached,
+            "账号累计 USD 总费用已达到保护上限",
+        ),
+        TotalStatus::Unknown => (
+            ReasonCode::TotalUsageUnknown,
+            "账号总费用尚未完整观测；已知总费用未触及限额时仍可使用",
+        ),
+        TotalStatus::Stale => (
+            ReasonCode::TotalObservationStale,
+            "账号总费用观测待更新；此信息不拦截账号",
+        ),
+    };
+    assessment.excluded |= usage.excluded();
+    assessment.reasons.push(Reason::new(code, message));
 }
 
 fn assess_window(

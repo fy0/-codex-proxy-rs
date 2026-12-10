@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use serde_json::Value;
 
 pub const IMAGE_MODELS: &[&str] = &[
@@ -33,6 +35,7 @@ pub struct Config {
     /// 旧后台并发兼容值；即时页面调用由 CPR Core 管理账号租约。
     pub concurrency_per_account: usize,
     pub quota_guard: crate::quota_guard::QuotaGuardConfig,
+    pub outbound_headers: HashMap<String, crate::quota_guard::OutboundHeaderPolicy>,
 }
 
 impl Config {
@@ -134,6 +137,14 @@ impl Config {
         }) {
             return Err("plugin configuration contains unknown fields".into());
         }
+        let outbound_headers = quota_guard
+            .accounts
+            .iter()
+            .filter_map(|rule| {
+                rule.outbound_header_policy()
+                    .map(|policy| (rule.account_id.clone(), policy))
+            })
+            .collect();
         Ok(Self {
             driver,
             mode,
@@ -144,6 +155,7 @@ impl Config {
             legacy_image_storage_dir,
             concurrency_per_account: concurrency_per_account as usize,
             quota_guard,
+            outbound_headers,
         })
     }
 

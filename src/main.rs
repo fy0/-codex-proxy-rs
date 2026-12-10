@@ -4,6 +4,7 @@ mod config;
 mod jobs;
 mod management;
 mod models;
+mod outbound;
 mod policy;
 mod policy_error;
 mod quota_guard;
@@ -79,6 +80,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         MiddlewareCall::Request(call) => handle_request(*call, &config, &registry)
                             .await
                             .map(MiddlewareResult::Request),
+                        MiddlewareCall::Outbound(call) => outbound::handle_outbound(*call, &config)
+                            .await
+                            .map(MiddlewareResult::Outbound),
                         other => other.forward().await,
                     }
                 }
@@ -1059,7 +1063,7 @@ mod tests {
 
     #[test]
     fn manifest_declares_scheduler_v4_and_matches_official_sdk_contract() {
-        use gateway_plugin_sdk::{Capability, Manifest};
+        use gateway_plugin_sdk::{Capability, Manifest, Stage};
 
         let manifest = Manifest::from_author_slice(include_bytes!("../plugin.json"))
             .expect("plugin.json must validate against the pinned official SDK");
@@ -1069,6 +1073,10 @@ mod tests {
             ">=3.51.0, <4.0.0"
         );
         assert_eq!(manifest.contributes[&Capability::Middleware].version, 6);
+        assert_eq!(
+            manifest.contributes[&Capability::Middleware].stages,
+            vec![Stage::Http, Stage::Request, Stage::Outbound]
+        );
         assert_eq!(manifest.contributes[&Capability::Scheduler].version, 4);
         assert_eq!(manifest.contributes[&Capability::Management].version, 2);
         assert_eq!(manifest.contributes[&Capability::Maintenance].version, 1);

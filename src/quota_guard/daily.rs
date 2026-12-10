@@ -68,7 +68,7 @@ impl Usd {
         Self::parse(value, 12)
     }
 
-    fn cost(value: &str) -> Option<Self> {
+    pub(super) fn cost(value: &str) -> Option<Self> {
         Self::parse(value, 18)
     }
 
@@ -85,11 +85,11 @@ impl Usd {
         }
     }
 
-    fn checked_add(self, other: Self) -> Option<Self> {
+    pub(super) fn checked_add(self, other: Self) -> Option<Self> {
         self.0.checked_add(other.0).map(Self)
     }
 
-    fn remaining(self, used: Self) -> Self {
+    pub(super) fn remaining(self, used: Self) -> Self {
         Self(self.0.saturating_sub(used.0))
     }
 }

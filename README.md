@@ -1,12 +1,13 @@
-# CPR Image Bridge v0.8.2 (official SDK)
+# CPR Image Bridge v0.9.0 (official SDK)
 
-面向官方 [zyycn/codex-proxy-rs](https://github.com/zyycn/codex-proxy-rs) 的独立 Rust 插件。SDK、宿主合同测试和打包工具固定官方 `v3.63.0` 提交 `c394aa48e9cee5b2246928eeb7748fe2a14486cb`；协议要求 RPC v7、middleware v6、scheduler v4、management v2、maintenance v1，支持宿主 `>=3.51.0, <4.0.0`，Rust 1.99.1。
+面向官方 [zyycn/codex-proxy-rs](https://github.com/zyycn/codex-proxy-rs) 的独立 Rust 插件。SDK、宿主合同测试和打包工具固定官方 `v3.63.0` 提交 `c394aa48e9cee5b2246928eeb7748fe2a14486cb`；协议要求 RPC v7、middleware v6（`http` / `request` / `outbound`）、scheduler v4、management v2、maintenance v1，支持宿主 `>=3.51.0, <4.0.0`，Rust 1.99.1。
 
-## v0.8.2 兼容性升级：Scheduler v4
+## v0.9.0 新功能：账号总限额与账号级出站 User-Agent / Codex 头控制
 
-- 升级 `gateway-plugin-sdk` 至官方 `v3.63.0`（`c394aa48e9cee5b2246928eeb7748fe2a14486cb`），声明 `scheduler` v4 并接受宿主新增的候选字段 `session_bound` 与 `role`（`ordinary` / `preferred` / `follow_only` / `pinned`）。
-- 宿主范围收紧为 `>=3.51.0, <4.0.0`（官方自 v3.51.0 起移除 scheduler v3、启用 scheduler v4）。
-- 完整保留 `v0.8.1` 的账号额度隔离、诊断拒绝码、`configurationSchema`、三张管理页面及私有状态 Schema（`image-workbench` v2 / `image-jobs` v1），支持在现有实例上直接上传新包切换版本。
+- **账号总费用上限（`totalLimitUsd` + `totalCalibration`）**：通过官方 `host.query_usage_statistics` 聚合统计累计该账号的全部已记录 USD 费用，**不按日或周重置**。支持永久生效的手工校准（录入历史已用赠金或清零重算，不受换日和切换时区影响）。
+- **账号级出站 User-Agent 与 Codex 特征头控制（`middleware.outbound`）**：支持在账号级别设置 `userAgentMode`（`default` / `passthrough` 透传客户端 UA / `custom` 自定义 UA / `remove` 移除 UA）与 `stripCodexHeaders`（移除 CPRS 附加的 `originator`、`version`、`x-codex-*` 及 `x-openai-internal-codex-*` 请求头），同时覆盖 HTTP 与 WebSocket 出站请求，解决 OpenAI API Key 赠金因 Codex 请求头被拒的问题。
+- **支持添加 OpenAI API Key 账号**：账号额度保护页面现同时列出 OAuth 与 API Key 账号（API Key 账号默认关闭 5 小时/周百分比窗口）。
+- **注意绑定阶段**：启用出站请求头改写功能时，请在 CPR 插件实例中同时绑定 `middleware.outbound` 阶段。
 
 ## 本版：本地日记账、手工校准与独立 Images 调试
 
@@ -136,7 +137,7 @@ v0.7.8 增加每日记账 IANA 时区、当日手工校准和具体的记录未�
 
 插件提供 `/v1/images/generations` 和 `/v1/images/edits`，复用宿主原生 Images Provider，兼容模式则转 Responses。授权、originator、User-Agent、版本等由 CPR Provider 管理，不复制账号凭据。原生成功响应保留 `generation_id`；不注册伪造的普通 Responses 模型来冒充 Images endpoint。
 
-启用 `middleware.http`、`middleware.request`、`scheduler`、`management` 与 `maintenance`。插件侧栏通常每个实例一个入口，三张页面在入口内切换，并非三个侧栏项目。
+启用 `middleware.http`、`middleware.request`、`middleware.outbound`（用于账号级 UA / Codex 头改写）、`scheduler`、`management` 与 `maintenance`。插件侧栏通常每个实例一个入口，三张页面在入口内切换，并非三个侧栏项目。
 
 ## 升级、构建与验收
 

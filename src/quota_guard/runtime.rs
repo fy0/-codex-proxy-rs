@@ -1,5 +1,8 @@
 use super::host_calls::limited;
-use super::{QuotaGuardConfig, assess, daily::refresh_daily_usage, daily_usage, unavailable};
+use super::{
+    QuotaGuardConfig, assess, daily::refresh_daily_usage, daily_usage, total::refresh_total_usage,
+    total_usage, unavailable,
+};
 use futures_util::{StreamExt as _, stream};
 use gateway_plugin_sdk::{ErrorCode, PluginFault, call::data::QuotaFactsQuery, client::HostClient};
 use std::{
@@ -51,9 +54,13 @@ pub async fn protected_ids(
                 if !rule.is_enabled() {
                     return Ok(None);
                 }
-                // 所有账号调度共用每日保护，不限于图片任务。
-                // 仅已记录费用达到阈值才阻止账号；请求路径不扫描日账本。
-                if daily_usage(&rule, now_ms()?, max_age, timezone).excluded() {
+                // 所有账号调度共用每日与累计总费用保护，不限于图片任务。
+                // 仅已记录费用达到阈值才阻止账号；请求路径不扫描账本或聚合统计。
+                let now = now_ms()?;
+                if daily_usage(&rule, now, max_age, timezone).excluded() {
+                    return Ok(Some(rule.account_id));
+                }
+                if total_usage(&rule, now, max_age).excluded() {
                     return Ok(Some(rule.account_id));
                 }
                 if !rule.windows_enabled() {
@@ -107,7 +114,7 @@ impl RefreshState {
             let index = self.cursor % rules.len();
             self.cursor = (index + 1) % rules.len();
             let rule = &rules[index];
-            let interval = if rule.daily_limit_usd.is_some() {
+            let interval = if rule.daily_limit_usd.is_some() || rule.total_limit_usd.is_some() {
                 DAILY_CHECK_INTERVAL
             } else {
                 MIN_REFRESH_INTERVAL
@@ -212,12 +219,14 @@ impl QuotaGuard {
         let work = stream::iter(selected)
             .map(|rule| async move {
                 let now = now_ms()?;
-                let (windows, daily) = tokio::join!(
+                let (windows, daily, total) = tokio::join!(
                     self.refresh_windows(host, &rule),
                     refresh_daily_usage(host, &rule, now, self.config.daily_timezone),
+                    refresh_total_usage(host, &rule, now),
                 );
                 windows?;
-                daily
+                daily?;
+                total
             })
             .buffer_unordered(MAX_PARALLEL_REFRESHES)
             .collect::<Vec<Result<(), PluginFault>>>();
@@ -232,7 +241,7 @@ impl QuotaGuard {
     }
 }
 
-/// 页面刷新可在预算内补齐每日观测，与维护任务共用缓存和单账号刷新锁。
+/// 页面刷新可在预算内补齐每日与总费用观测，与维护任务共用缓存和单账号刷新锁。
 /// 优先刷新没有观测或观测最旧的账号。
 pub async fn refresh_daily_overview(
     host: &HostClient,
@@ -242,16 +251,33 @@ pub async fn refresh_daily_overview(
     let mut rules = config
         .accounts
         .iter()
-        .filter(|rule| rule.daily_limit_usd.is_some())
+        .filter(|rule| rule.daily_limit_usd.is_some() || rule.total_limit_usd.is_some())
         .cloned()
         .filter_map(|rule| {
-            let usage = daily_usage(
-                &rule,
-                now,
-                config.max_observation_age_seconds,
-                config.daily_timezone,
-            );
-            let observed = usage.observed_at_ms.unwrap_or(i64::MIN);
+            let daily_obs = if rule.daily_limit_usd.is_some() {
+                Some(
+                    daily_usage(
+                        &rule,
+                        now,
+                        config.max_observation_age_seconds,
+                        config.daily_timezone,
+                    )
+                    .observed_at_ms
+                    .unwrap_or(i64::MIN),
+                )
+            } else {
+                None
+            };
+            let total_obs = if rule.total_limit_usd.is_some() {
+                Some(
+                    total_usage(&rule, now, config.max_observation_age_seconds)
+                        .observed_at_ms
+                        .unwrap_or(i64::MIN),
+                )
+            } else {
+                None
+            };
+            let observed = daily_obs.into_iter().chain(total_obs).min()?;
             if observed == i64::MIN || now.saturating_sub(observed) >= 15_000 {
                 Some((observed, rule))
             } else {
@@ -262,7 +288,12 @@ pub async fn refresh_daily_overview(
     rules.sort_by_key(|(observed, _)| *observed);
     let work = stream::iter(rules.into_iter().take(MAX_CHECKS))
         .map(|(_, rule)| async move {
-            refresh_daily_usage(host, &rule, now, config.daily_timezone).await
+            let (daily, total) = tokio::join!(
+                refresh_daily_usage(host, &rule, now, config.daily_timezone),
+                refresh_total_usage(host, &rule, now),
+            );
+            daily?;
+            total
         })
         .buffer_unordered(MAX_PARALLEL_REFRESHES)
         .collect::<Vec<_>>();

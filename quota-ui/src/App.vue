@@ -4,7 +4,7 @@ import { Check, ChevronLeft, ChevronRight, CircleAlert, Clock3, LoaderCircle, Pl
 import { computed, ref, watch } from 'vue'
 import AccountRuleCard from './components/AccountRuleCard.vue'
 import { useQuotaGuard } from './composables/useQuotaGuard'
-import { accountName, formatDate, isProtected } from './presenter'
+import { accountName, authKindLabel, formatDate, isProtected } from './presenter'
 
 const {
   overview,
@@ -16,6 +16,8 @@ const {
   conflict,
   dirty,
   invalidDailyLimits,
+  invalidTotalLimits,
+  invalidUserAgents,
   invalidTimezone,
   normalizeDailyTimezone,
   candidates,
@@ -62,6 +64,7 @@ const configuredIds = computed(() => new Set(draft.value.accounts.map(rule => ru
 const matchingCandidates = computed(() => candidates.value.filter(account => matches(account, candidateSearch.value)))
 const candidatePageCount = computed(() => Math.max(1, Math.ceil(matchingCandidates.value.length / 10)))
 const visibleCandidates = computed(() => matchingCandidates.value.slice((candidatePage.value - 1) * 10, candidatePage.value * 10))
+const invalidAny = computed(() => invalidDailyLimits.value || invalidTotalLimits.value || invalidUserAgents.value || invalidTimezone.value)
 
 function matches(account: AccountInfo, query: string) {
   const value = query.trim().toLocaleLowerCase()
@@ -183,7 +186,7 @@ watch(candidatePageCount, (value) => {
           <button type="button" class="qg-button qg-button-quiet" :disabled="!dirty || locked" @click="discard">
             撤销修改
           </button>
-          <button type="button" class="qg-button qg-button-primary" :disabled="!dirty || locked || conflict || invalidDailyLimits || invalidTimezone" @click="save">
+          <button type="button" class="qg-button qg-button-primary" :disabled="!dirty || locked || conflict || invalidAny" @click="save">
             <LoaderCircle v-if="saving" class="qg-spin" aria-hidden="true" />
             <Save v-else aria-hidden="true" />
             保存配置
@@ -194,19 +197,31 @@ watch(candidatePageCount, (value) => {
       <p v-if="invalidDailyLimits" class="qg-validation-note" role="alert">
         请填写有效的每日 USD 限额后保存，或关闭对应账号的日费用保护。
       </p>
+      <p v-if="invalidTotalLimits" class="qg-validation-note" role="alert">
+        请填写有效的总费用 USD 限额后保存，或关闭对应账号的总费用保护。
+      </p>
+      <p v-if="invalidUserAgents" class="qg-validation-note" role="alert">
+        请填写有效的自定义 User-Agent（1–512 字节可见 ASCII 字符），或切换回其他模式。
+      </p>
 
       <section class="qg-panel qg-timezone-panel" aria-label="每日记账窗口">
         <div class="qg-setting-copy">
           <label class="qg-setting-label" for="qg-daily-timezone">每日记账时区</label>
-          <p class="qg-setting-description">以所选时区的当地自然日累计，自动处理夏令时。账号页的周用量或总计不能直接与本日金额比较。</p>
+          <p class="qg-setting-description">以所选时区的当地自然日累计每日费用，自动处理夏令时；总费用限额与该时区无关。</p>
         </div>
         <div class="qg-timezone-controls">
           <input id="qg-daily-timezone" v-model="draft.dailyTimezone" class="qg-timezone-input" list="qg-timezone-options" aria-label="每日记账时区" :aria-invalid="invalidTimezone" :disabled="locked" spellcheck="false" autocomplete="off" @change="normalizeDailyTimezone">
           <datalist id="qg-timezone-options"><option v-for="zone in timezoneOptions" :key="zone" :value="zone" /></datalist>
-          <button type="button" class="qg-button qg-button-small" :disabled="locked" @click="draft.dailyTimezone = browserTimezone">使用浏览器时区</button>
+          <button type="button" class="qg-button qg-button-small" :disabled="locked" @click="draft.dailyTimezone = browserTimezone">
+            使用浏览器时区
+          </button>
         </div>
-        <p v-if="invalidTimezone" class="qg-timezone-message qg-daily-error" role="status">填写有效 IANA 时区，例如 Asia/Shanghai 或 America/Toronto。</p>
-        <p v-else-if="timezoneChanged" class="qg-timezone-message" role="status">保存后重新划分本日窗口，并清除原时区的手工校准；历史账本保持不变。</p>
+        <p v-if="invalidTimezone" class="qg-timezone-message qg-daily-error" role="status">
+          填写有效 IANA 时区，例如 Asia/Shanghai 或 America/Toronto。
+        </p>
+        <p v-else-if="timezoneChanged" class="qg-timezone-message" role="status">
+          保存后重新划分本日窗口，并清除原时区的手工校准；历史账本保持不变。
+        </p>
       </section>
 
       <div class="qg-toolbar">
@@ -245,7 +260,7 @@ watch(candidatePageCount, (value) => {
           <div>
             <h2 id="qg-picker-title">
               选择保护账号
-            </h2><p>添加 OpenAI OAuth 账号并设置额度阈值</p>
+            </h2><p>添加 OpenAI 账号（支持 OAuth 与 API Key）并设置额度上限或出站 User-Agent</p>
           </div>
           <button type="button" class="qg-icon-button" aria-label="关闭账号选择" @click="adding = false">
             <X aria-hidden="true" />
@@ -268,6 +283,7 @@ watch(candidatePageCount, (value) => {
               <strong>{{ accountName(account) }}</strong>
               <span>{{ account.email && account.email !== accountName(account) ? account.email : account.accountId }}</span>
             </div>
+            <span v-if="authKindLabel(account.authenticationKind)" class="qg-badge qg-badge-neutral">{{ authKindLabel(account.authenticationKind) }}</span>
             <span v-if="account.enabled === false" class="qg-badge qg-badge-neutral">已停用</span>
             <button type="button" class="qg-button qg-button-small" :disabled="locked || configuredIds.has(account.accountId) || draft.accounts.length >= 1000" :aria-label="`添加 ${accountName(account)}`" @click="addAccount(account)">
               <Check v-if="configuredIds.has(account.accountId)" aria-hidden="true" />
@@ -315,7 +331,8 @@ watch(candidatePageCount, (value) => {
           :disabled="locked"
           :timezone="overview.configuration.dailyTimezone || 'UTC'"
           :calibration-disabled="locked || dirty || conflict || loading"
-          @calibrate="amount => calibrate(rule.accountId, amount)"
+          @calibrate="amount => calibrate(rule.accountId, amount, 'daily')"
+          @calibrate-total="amount => calibrate(rule.accountId, amount, 'total')"
           @update:model-value="updateRule"
           @remove="removeAccount(rule.accountId)"
         />
@@ -323,17 +340,17 @@ watch(candidatePageCount, (value) => {
       <section v-if="!filteredRules.length" class="qg-empty">
         <ShieldCheck aria-hidden="true" />
         <h2>{{ draft.accounts.length ? '没有匹配的保护配置' : '还没有配置保护账号' }}</h2>
-        <p>{{ draft.accounts.length ? '尝试其他关键词或切换筛选条件' : '添加账号，设置阈值，保存后开始保护' }}</p>
+        <p>{{ draft.accounts.length ? '尝试其他关键词或切换筛选条件' : '添加账号，设置阈值或出站 UA，保存后生效' }}</p>
         <button v-if="!draft.accounts.length" type="button" class="qg-button qg-button-accent" :disabled="locked" @click="openAccounts">
           <Plus aria-hidden="true" />添加第一个账号
         </button>
       </section>
 
       <details class="qg-daily-help">
-        <summary>日费用如何统计与保护？</summary>
-        <p>手工校准将当前本日已用金额设为输入值，此后新发起的请求继续累计。校准前已发起的请求（含未结算请求）视为已包含在该基准中；下次当地换日后失效。可以恢复自动记账，CPR 原始费用记录始终保留。</p>
-        <p>每日费用按账号统计全部 CPR 请求，覆盖所有模型与 Client Key；使用 CPR 记录的实际或估算 USD 费用，不代表官方套餐额度。按请求开始时间归属所选时区的自然日，跨午夜的请求计入开始那天；每天当地 00:00 换日，默认时区 UTC。</p>
-        <p>只有当天已记录费用达到日限额才暂停新分配。新账号没有使用记录时从 0 开始；未计价记录、读取失败或观测过期只提示，不单独拦截。已知费用始终保留；在途请求与结算延迟可能使最终费用超过阈值，因此日限额不是严格的原子预算。</p>
+        <summary>日费用、总限额与出站 User-Agent 说明</summary>
+        <p><strong>总费用限额（USD，不重置）：</strong>通过宿主聚合统计累计该账号的全部已记录 USD 费用，不按自然日或周重置。适合控制 API Key 赠金或固定预算。可通过「累计明细与手工校准」录入历史已用金额或设为 0 重新起算，校准基准不随换日或时区变化失效。</p>
+        <p><strong>出站请求头（User-Agent / Codex 头）：</strong>可在账号级别将出站 User-Agent 设为透传客户端 UA、自定义 UA 或移除，并可勾选移除 CPRS 附加的 <code>originator</code> / <code>version</code> / <code>x-codex-*</code> 请求头，避免 OpenAI API Key 赠金因 Codex 客户端标识被拒。此功能需要在插件实例中绑定 <code>middleware.outbound</code> 才会生效。</p>
+        <p><strong>每日费用与校准：</strong>按所选 IANA 时区的当地自然日累计；手工校准在当地换日或切换时区后失效，CPR 原始账本始终保留。只有确认超限时才会拦截账号，未知或读取失败只提示不误封。</p>
       </details>
 
       <footer class="qg-footer">

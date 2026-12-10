@@ -435,6 +435,42 @@ async fn scheduler_v4_accepts_session_bound_and_all_candidate_roles_while_preser
     );
 }
 
+#[tokio::test]
+async fn total_limit_zero_and_reached_baseline_exclude_only_the_limited_account() {
+    let now = SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64;
+    let config = json!({"quotaGuard":[
+        {"accountId":"api-zero","fiveHourLimitPercent":null,"weeklyLimitPercent":null,"totalLimitUsd":"0"},
+        {"accountId":"api-reached","fiveHourLimitPercent":null,"weeklyLimitPercent":null,"totalLimitUsd":"25","totalCalibration":{"amountUsd":"25","atMs":now - 1000}},
+        {"accountId":"api-ok","fiveHourLimitPercent":null,"weeklyLimitPercent":null,"totalLimitUsd":"25","totalCalibration":{"amountUsd":"10","atMs":now - 1000}},
+    ]});
+    let mut host = Host::start(config).await;
+    assert_eq!(
+        host.schedule(
+            "total-partial",
+            "gpt-5.4",
+            &["api-zero", "api-reached", "api-ok"]
+        )
+        .await,
+        json!({"decision":"delegate_filtered","exclude_account_ids":["api-zero","api-reached"]})
+    );
+    assert_eq!(
+        host.schedule("total-exhausted", "gpt-5.4", &["api-zero", "api-reached"])
+            .await,
+        json!({"decision":"reject"})
+    );
+    assert_eq!(
+        host.registry
+            .denials
+            .remove("total-exhausted")
+            .unwrap()
+            .code(),
+        "cpr_quota_guard_exhausted"
+    );
+}
+
 #[test]
 fn large_text_and_disabled_tools_are_not_misclassified_by_literal_tool_names() {
     let input = format!(

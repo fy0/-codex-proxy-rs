@@ -2,7 +2,14 @@ import type { AccountInfo, AccountRule, Configuration, Overview } from '../api/m
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef } from 'vue'
 import { getAccounts, getOverview, saveCalibration, saveConfiguration } from '../api/modules/quota'
 import { RequestError } from '../api/request'
-import { canonicalTimezone, cloneConfiguration, configurationKey, isValidTimezone, isValidUsd } from '../presenter'
+import {
+  canonicalTimezone,
+  cloneConfiguration,
+  configurationKey,
+  isRuleUserAgentInvalid,
+  isValidTimezone,
+  isValidUsd,
+} from '../presenter'
 
 export function useQuotaGuard() {
   const overview = shallowRef<Overview>()
@@ -21,6 +28,8 @@ export function useQuotaGuard() {
   const nextCursor = ref<string | null>(null)
   const dirty = computed(() => baseline.value !== undefined && configurationKey(draft.value) !== configurationKey(baseline.value))
   const invalidDailyLimits = computed(() => draft.value.accounts.some(rule => rule.dailyLimitUsd !== null && !isValidUsd(rule.dailyLimitUsd)))
+  const invalidTotalLimits = computed(() => draft.value.accounts.some(rule => rule.totalLimitUsd !== null && !isValidUsd(rule.totalLimitUsd)))
+  const invalidUserAgents = computed(() => draft.value.accounts.some(isRuleUserAgentInvalid))
   const invalidTimezone = computed(() => !isValidTimezone(draft.value.dailyTimezone))
   let disposed = false
   let timer: ReturnType<typeof setInterval> | undefined
@@ -36,7 +45,7 @@ export function useQuotaGuard() {
       const result = await getOverview()
       if (disposed)
         return
-      // 旧版响应省略日限额时按关闭处理，避免刷新后出现虚假的未保存修改
+      // 旧版响应省略日/总限额或出站字段时按默认关闭处理，避免刷新后出现虚假的未保存修改
       result.configuration = cloneConfiguration(result.configuration)
       overview.value = result
       // 刷新仅更新观测，不覆盖请求期间产生的草稿，也不静默接受新的保存版本
@@ -97,12 +106,18 @@ export function useQuotaGuard() {
   function addAccount(account: AccountInfo) {
     if (draft.value.accounts.some(rule => rule.accountId === account.accountId) || draft.value.accounts.length >= 1000)
       return
+    const isApiKey = account.authenticationKind === 'api_key'
     draft.value.accounts.push({
       accountId: account.accountId,
-      fiveHourLimitPercent: 95,
-      weeklyLimitPercent: 95,
+      fiveHourLimitPercent: isApiKey ? null : 95,
+      weeklyLimitPercent: isApiKey ? null : 95,
       dailyLimitUsd: null,
       dailyCalibration: null,
+      totalLimitUsd: null,
+      totalCalibration: null,
+      userAgentMode: null,
+      customUserAgent: null,
+      stripCodexHeaders: false,
     })
   }
 
@@ -140,8 +155,19 @@ export function useQuotaGuard() {
   }
 
   async function save() {
-    if (!dirty.value || baselineRevision.value === undefined || saving.value || conflict.value || saved.value || invalidDailyLimits.value || invalidTimezone.value)
+    if (
+      !dirty.value
+      || baselineRevision.value === undefined
+      || saving.value
+      || conflict.value
+      || saved.value
+      || invalidDailyLimits.value
+      || invalidTotalLimits.value
+      || invalidUserAgents.value
+      || invalidTimezone.value
+    ) {
       return
+    }
     if (!normalizeDailyTimezone() || !dirty.value)
       return
     saving.value = true
@@ -168,7 +194,7 @@ export function useQuotaGuard() {
     }
   }
 
-  async function calibrate(accountId: string, amountUsd: string | null) {
+  async function calibrate(accountId: string, amountUsd: string | null, scope: 'daily' | 'total' = 'daily') {
     if (dirty.value || baselineRevision.value === undefined || loading.value || saving.value || conflict.value || saved.value)
       return
     if (amountUsd !== null && !isValidUsd(amountUsd))
@@ -176,7 +202,7 @@ export function useQuotaGuard() {
     saving.value = true
     error.value = ''
     try {
-      await saveCalibration(baselineRevision.value, accountId, amountUsd)
+      await saveCalibration(baselineRevision.value, accountId, amountUsd, scope)
       if (!disposed) {
         saved.value = true
         clearInterval(timer)
@@ -184,7 +210,9 @@ export function useQuotaGuard() {
     }
     catch (failure) {
       if (!disposed) {
-        error.value = failure instanceof Error ? failure.message : '保存费用校准失败'
+        error.value = failure instanceof Error
+          ? failure.message
+          : '保存费用校准失败'
         conflict.value = failure instanceof RequestError && failure.status === 409
       }
     }
@@ -217,6 +245,8 @@ export function useQuotaGuard() {
     conflict,
     dirty,
     invalidDailyLimits,
+    invalidTotalLimits,
+    invalidUserAgents,
     invalidTimezone,
     normalizeDailyTimezone,
     candidates,

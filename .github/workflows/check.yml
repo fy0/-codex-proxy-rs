@@ -3,7 +3,7 @@ name: Build CPR image bridge plugin
 on:
   push:
     branches:
-      - builds/cpr-image-bridge-v0.8.2-official
+      - builds/cpr-image-bridge-v0.9.0-official
   workflow_dispatch:
 
 permissions:
@@ -47,6 +47,10 @@ jobs:
             -p gateway-plugin-runtime --test main \
             generation::policy::compatibility:: -- --nocapture \
             2>&1 | tee -a host-policy-test.log
+          cargo test --locked --manifest-path host/backend/Cargo.toml \
+            -p gateway-plugin-runtime --test main \
+            generation::policy::outbound:: -- --nocapture \
+            2>&1 | tee -a host-policy-test.log
       - name: Upload host policy diagnostic log
         if: always()
         uses: actions/upload-artifact@v4
@@ -86,7 +90,7 @@ jobs:
       - name: Cargo cache
         uses: Swatinem/rust-cache@v2
         with:
-          key: ${{ matrix.target }}-image-bridge-v082
+          key: ${{ matrix.target }}-image-bridge-v090
       - name: Check formatting
         run: cargo fmt --all -- --check
       - name: Generate dependency lock
@@ -110,14 +114,14 @@ jobs:
           set -euo pipefail
           test -f cargo-test.log || printf 'cargo test did not start\n' > cargo-test.log
           tail -n 300 cargo-test.log > "$RUNNER_TEMP/test-output.txt"
-          git checkout --orphan 'logs/cpr-image-bridge-v0.8.2-official-${{ matrix.target }}'
+          git checkout --orphan 'logs/cpr-image-bridge-v0.9.0-official-${{ matrix.target }}'
           git rm -rf . >/dev/null 2>&1 || true
           cp "$RUNNER_TEMP/test-output.txt" ./test-output.txt
           git add -- test-output.txt
           git -c user.name='github-actions[bot]' \
               -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
               commit -m 'ci: capture image bridge cargo failure'
-          git push --force origin HEAD:refs/heads/logs/cpr-image-bridge-v0.8.2-official-${{ matrix.target }}
+          git push --force origin HEAD:refs/heads/logs/cpr-image-bridge-v0.9.0-official-${{ matrix.target }}
       - name: Build release executable
         run: cargo build --locked --release --target '${{ matrix.target }}'
       - name: Build official plugin packaging CLI
@@ -143,8 +147,8 @@ jobs:
           compat = json.loads(
               pathlib.Path("host/backend/crates/gateway-plugin/runtime/plugin-host-compatibility.json").read_text("utf-8")
           )
-          archive = pathlib.Path("dist") / f"community.codex-image-bridge-0.8.2-{target}.tar.gz"
-          sha_file = pathlib.Path("dist") / f"community.codex-image-bridge-0.8.2-{target}.tar.gz.sha256"
+          archive = pathlib.Path("dist") / f"community.codex-image-bridge-0.9.0-{target}.tar.gz"
+          sha_file = pathlib.Path("dist") / f"community.codex-image-bridge-0.9.0-{target}.tar.gz.sha256"
           assert archive.is_file(), f"missing archive: {archive}"
           assert sha_file.is_file(), f"missing checksum: {sha_file}"
 
@@ -154,7 +158,7 @@ jobs:
 
           with tarfile.open(archive, "r:gz") as tf:
               manifest = json.loads(tf.extractfile("plugin.json").read().decode("utf-8"))
-              assert manifest["version"] == "0.8.2", manifest["version"]
+              assert manifest["version"] == "0.9.0", manifest["version"]
               assert manifest["manifestVersion"] in compat["manifest_schema_versions"]
               assert manifest["package"]["protocolVersion"] in compat["protocol_versions"]
               assert manifest["engines"]["codex-proxy-rs"] == ">=3.51.0, <4.0.0"
@@ -164,6 +168,7 @@ jobs:
                   assert cap in supported, f"unknown capability {cap}"
                   assert decl["version"] in supported[cap], f"{cap} v{decl['version']} unsupported: {supported[cap]}"
               assert manifest["contributes"]["scheduler"]["version"] == 4
+              assert set(manifest["contributes"]["middleware"]["stages"]) == {"http", "request", "outbound"}
 
               for res_path in manifest["resources"]:
                   packaged_bytes = tf.extractfile(res_path).read()
@@ -231,7 +236,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          test "$(find dist -maxdepth 1 -name 'community.codex-image-bridge-0.8.2-*.tar.gz' | wc -l)" = 3
+          test "$(find dist -maxdepth 1 -name 'community.codex-image-bridge-0.9.0-*.tar.gz' | wc -l)" = 3
           for checksum in dist/*.sha256; do
             ( cd dist && sha256sum -c "$(basename "$checksum")" )
           done
@@ -251,7 +256,7 @@ jobs:
               parts = f.read_text("utf-8").strip().split()
               checksums[parts[1]] = parts[0]
           info = {
-              "version": "0.8.2",
+              "version": "0.9.0",
               "pluginSourceCommit": os.environ["GITHUB_SHA"],
               "officialHostCommit": "c394aa48e9cee5b2246928eeb7748fe2a14486cb",
               "officialHostVersion": "3.63.0",
@@ -260,11 +265,11 @@ jobs:
           }
           (dist / "BUILD_INFO.json").write_text(json.dumps(info, indent=2) + "\n", encoding="utf-8")
           PY
-          git checkout --orphan compiled/cpr-image-bridge-v0.8.2-official
+          git checkout --orphan compiled/cpr-image-bridge-v0.9.0-official
           git rm -rf . >/dev/null 2>&1 || true
           cp "$RUNNER_TEMP/ci-packages/"* .
           git add -- *.tar.gz *.sha256 BUILD_INFO.json
           git -c user.name='github-actions[bot]' \
               -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
-              commit -m 'build: publish image bridge v0.8.2 packages (scheduler v4)'
-          git push --force origin HEAD:refs/heads/compiled/cpr-image-bridge-v0.8.2-official
+              commit -m 'build: publish image bridge v0.9.0 packages (total limit & outbound UA)'
+          git push --force origin HEAD:refs/heads/compiled/cpr-image-bridge-v0.9.0-official
