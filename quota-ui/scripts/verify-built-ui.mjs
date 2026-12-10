@@ -659,7 +659,7 @@ try {
     })
     await totalCalPage.frame.getByRole('button', { name: '刷新状态', exact: true }).click()
     const totalRegion = totalCalPage.frame.getByRole('region', { name: 'Studio · 主力账号 总费用限额', exact: true })
-    await totalRegion.getByText('$12.50', { exact: true }).waitFor()
+    await totalRegion.locator('.qg-daily-usage strong').getByText('$12.50', { exact: true }).waitFor()
     await totalRegion.locator('summary').click()
     await totalRegion.getByRole('textbox', { name: 'Studio · 主力账号 校准总已用 USD', exact: true }).fill('20.25')
     await totalRegion.getByRole('button', { name: '设为当前总已用', exact: true }).click()
